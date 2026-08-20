@@ -1,0 +1,28 @@
+# 网易云音乐多端下载系统 - 配置文件模板
+# 复制为 config.yaml 并修改配置
+# 本项目仅供学习研究使用，音乐版权归网易云音乐所有
+
+server:
+  host: "0.0.0.0"
+  port: 8000
+
+# 网易云 VIP 账号 MUSIC_U cookie（可选，用于获取无损音质）
+# 获取方式：浏览器登录 music.163.com → F12 → Application → Cookies → 复制 MUSIC_U
+# 不配置则使用匿名模式，仅支持标准音质
+music_u: ""
+
+# 临时缓存目录（加速重复下载，非持久化存储，24小时自动过期）
+cache_dir: "./data/cache"
+
+# 客户端安装包等静态文件目录
+download_dir: "./data/downloads"
+
+# 最大并发下载数
+max_concurrent_downloads: 3
+
+# 日志级别: DEBUG / INFO / WARNING / ERROR
+log_level: "INFO"
+
+# CORS 允许的来源
+cors_origins:
+  - "*"

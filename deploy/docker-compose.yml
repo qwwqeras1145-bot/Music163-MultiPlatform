@@ -1,0 +1,50 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: music163-backend
+    restart: unless-stopped
+    environment:
+      - MUSIC_U=${MUSIC_U:-}
+      - PORT=8000
+    volumes:
+      - backend-data:/data
+      - ../backend/config.yaml:/app/config.yaml:ro
+    networks:
+      - music163-net
+
+  web:
+    build:
+      context: ../web
+      dockerfile: Dockerfile
+    container_name: music163-web
+    restart: unless-stopped
+    networks:
+      - music163-net
+    depends_on:
+      - backend
+
+  nginx:
+    image: nginx:alpine
+    container_name: music163-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - /var/www/downloads:/var/www/downloads:ro
+    networks:
+      - music163-net
+    depends_on:
+      - backend
+      - web
+
+volumes:
+  backend-data:
+
+networks:
+  music163-net:
+    driver: bridge
