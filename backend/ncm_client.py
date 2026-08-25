@@ -163,19 +163,111 @@ def get_song_detail(song_id: int) -> Dict[str, Any]:
         raise
 
 
+# 音质优先级（从高到低），用于降级重试
+_QUALITY_PRIORITY = ["lossless", "exhigh", "higher", "standard"]
+
+# 网易云播放地址返回码说明
+_AUDIO_CODE_MAP = {
+    200: "成功",
+    404: "歌曲无版权或已下架",
+    -110: "需要VIP账号才能播放",
+    -1: "未知错误",
+}
+
+
+@WeapiCryptoRequest
+def _get_track_url_v1(ids: List[int], quality: str = "standard"):
+    """备用：直接调用 /api/song/player/url 接口获取播放地址"""
+    level_map = {
+        "standard": "standard",
+        "higher": "higher",
+        "exhigh": "exhigh",
+        "lossless": "lossless",
+    }
+    return '/api/song/player/url', {
+        'ids': str(ids),
+        'level': level_map.get(quality, "standard"),
+        'encodeType': 'mp3',
+    }
+
+
 def get_song_url(song_id: int, quality: str = "standard") -> Optional[str]:
-    """获取歌曲播放地址（未登录时自动降级音质）"""
+    """获取歌曲播放地址（多音质降级重试 + 备用API）
+
+    策略：
+    1. 从请求音质开始，按 lossless > exhigh > higher > standard 依次降级尝试
+    2. 每个音质先尝试 pyncm 官方封装的 GetTrackAudio
+    3. 失败则尝试备用接口 /api/song/player/url
+    4. 全部失败返回 None，并记录详细原因
+    """
+    # 确定可用音质范围（未登录只有 standard）
+    available = get_available_qualities()
+    # 从请求音质开始，构建降级尝试序列
     try:
-        effective_q = get_effective_quality(quality)
-        result = apis.track.GetTrackAudio([song_id], quality=effective_q)
-        data = result.get("data", [])
-        if not data:
-            return None
-        url = data[0].get("url")
-        return url
-    except Exception as e:
-        logger.error(f"获取歌曲播放地址失败 id={song_id}: {e}")
-        raise
+        start_idx = _QUALITY_PRIORITY.index(quality)
+    except ValueError:
+        start_idx = len(_QUALITY_PRIORITY) - 1
+    # 只尝试当前可用的音质
+    try_qualities = [
+        q for q in _QUALITY_PRIORITY[start_idx:]
+        if q in available
+    ]
+    if not try_qualities:
+        try_qualities = ["standard"]
+
+    last_error = ""
+    for q in try_qualities:
+        # --- 方式1：pyncm 官方 GetTrackAudio ---
+        try:
+            result = apis.track.GetTrackAudio([song_id], quality=q)
+            data = result.get("data", [])
+            if data:
+                item = data[0]
+                url = item.get("url")
+                code = item.get("code", 0)
+                if url:
+                    if q != quality:
+                        logger.info(f"歌曲 {song_id}: 音质从 {quality} 降级到 {q} 后获取成功")
+                    return url
+                else:
+                    reason = _AUDIO_CODE_MAP.get(code, f"返回码={code}")
+                    last_error = f"音质={q}, 方式=GetTrackAudio, 原因={reason}"
+                    logger.warning(f"歌曲 {song_id} 获取播放地址失败: {last_error}")
+                    # 如果是需要VIP且未登录，直接跳过更低音质也大概率失败
+                    if code == -110 and not is_logged_in():
+                        logger.warning(f"歌曲 {song_id} 需要VIP账号，当前未登录，建议配置 MUSIC_U")
+                        break
+                    continue
+        except Exception as e:
+            last_error = f"音质={q}, 方式=GetTrackAudio, 异常={e}"
+            logger.warning(f"歌曲 {song_id} GetTrackAudio 异常: {e}")
+
+        # --- 方式2：备用接口 /api/song/player/url ---
+        try:
+            result2 = _get_track_url_v1([song_id], quality=q)
+            data2 = result2.get("data", [])
+            if data2:
+                item2 = data2[0]
+                url2 = item2.get("url")
+                if url2:
+                    if q != quality:
+                        logger.info(f"歌曲 {song_id}: 备用接口+音质降级到 {q} 后获取成功")
+                    return url2
+                else:
+                    code2 = item2.get("code", 0)
+                    reason2 = _AUDIO_CODE_MAP.get(code2, f"返回码={code2}")
+                    last_error = f"音质={q}, 方式=备用接口, 原因={reason2}"
+                    logger.warning(f"歌曲 {song_id} 备用接口获取失败: {last_error}")
+        except Exception as e:
+            last_error = f"音质={q}, 方式=备用接口, 异常={e}"
+            logger.warning(f"歌曲 {song_id} 备用接口异常: {e}")
+
+    # 全部尝试失败
+    logger.error(f"歌曲 {song_id} 所有音质和接口均获取失败: {last_error}")
+    if not is_logged_in():
+        logger.error(f"提示：当前未登录网易云账号（music_u 为空），很多歌曲需要VIP才能获取播放地址。"
+                     f"请在 config.yaml 中配置 music_u 或通过 /api/config 接口设置。")
+    return None
 
 
 def get_song_lyric(song_id: int) -> Dict[str, Any]:
